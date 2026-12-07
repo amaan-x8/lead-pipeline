@@ -1,6 +1,6 @@
 # Lead Intelligence Pipeline
 
-Multi-node agentic intake system for home service operators. Classifies inbound requests through four sequential AI nodes — intent, urgency, enrichment, routing — and outputs a structured lead card with CRM assignment and action decision.
+Multi-node agentic intake system for home service operators. Classifies inbound requests through four sequential AI nodes (intent, urgency, enrichment, routing) and outputs a structured lead card with CRM assignment and action decision.
 
 **Live:** https://lead-pipeline-six.vercel.app
 
@@ -13,7 +13,7 @@ Multi-node agentic intake system for home service operators. Classifies inbound 
 
 ## Architecture
 
-Four discrete Claude API calls, each with scoped context and typed output. Each node receives prior state, building signal progressively — mirroring a LangGraph `StateGraph` pipeline.
+Four discrete Claude API calls, each with scoped context and typed output. Each node receives prior state, building signal progressively, mirroring a LangGraph `StateGraph` pipeline.
 
 ```
 Intake Request
@@ -41,3 +41,10 @@ Operator Lead Card
 - Vanilla HTML/JS
 - Anthropic Claude API (`claude-sonnet-4-20250514`)
 - Vercel serverless proxy
+
+## Design decisions
+
+- **Server-side steps.** The browser sends only the step name and the homeowner's text. Prompts, model and token limits live on the server, so the endpoint can't be used as an open Claude proxy.
+- **Structured output.** Each node returns its result through a forced tool call with a JSON schema, so a malformed answer can't break the lead card.
+- **Human review.** If the classifier or router is less than 70% confident, the lead goes to a Human Review queue instead of being routed automatically. Urgent escalations keep their action and alert a person in parallel, so an emergency never waits for review.
+- **Visible errors.** API failures (expired key, retired model, no credits) show a clear error instead of empty fields.

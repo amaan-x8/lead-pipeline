@@ -177,7 +177,7 @@
   <div id="errorBox" class="error-box" style="display:none"></div>
 
   <div id="leadCardWrap" style="display:none">
-    <div class="section-label" style="margin-bottom:10px">Operator Lead Card — Ready for CRM</div>
+    <div class="section-label" style="margin-bottom:10px">Operator Lead Card: Ready for CRM</div>
     <div id="leadCard" class="lead-card"></div>
     <details>
       <summary>VIEW RAW JSON OUTPUT</summary>
@@ -189,7 +189,7 @@
 <script>
 const EXAMPLES = [
   "My AC stopped working completely. It's 97 degrees and I have a newborn at home.",
-  "Thinking about getting a new kitchen — just exploring options, no rush.",
+  "Thinking about getting a new kitchen, just exploring options, no rush.",
   "There's a gas smell coming from my basement. It started this morning.",
   "My roof has been leaking for a week. Water damage on the ceiling now.",
   "Want to upgrade to a smart thermostat, pretty low priority for me.",
@@ -197,14 +197,10 @@ const EXAMPLES = [
 ];
 
 const NODES = [
-  { id:"classify", label:"Intent Classifier", icon:"⬡", color:"#6366f1", desc:"Identifies service category and issue type",
-    system:`You are the Intent Classification node in an agentic home services intake pipeline. Respond with valid JSON only, no markdown, no explanation:\n{"serviceCategory":string,"issueType":string,"primaryKeywords":string[],"confidence":number}\nserviceCategory examples: "HVAC Repair","Plumbing","Electrical","Roofing","Remodeling","Solar". confidence: 0-100` },
-  { id:"assess", label:"Urgency Engine", icon:"◈", color:"#f97316", desc:"Scores urgency and detects safety signals",
-    system:`You are the Urgency Assessment node in an agentic home services intake pipeline. Respond with valid JSON only, no markdown:\n{"urgency":"CRITICAL"|"HIGH"|"MEDIUM"|"LOW","urgencyScore":number,"urgencyReason":string,"timeline":"Today"|"This Week"|"This Month"|"Flexible"|"Exploring","safetyRisk":boolean,"safetyDetail":string|null,"flags":string[]}\nflags examples: ["emergency","safety risk","elderly resident","family with children","seasonal","price shopping","potential upsell"]` },
-  { id:"enrich", label:"Lead Enrichment", icon:"◎", color:"#10b981", desc:"Estimates job value and extracts context",
-    system:`You are the Lead Enrichment node in an agentic home services intake pipeline. Respond with valid JSON only, no markdown:\n{"estimatedJobSize":"SMALL"|"MEDIUM"|"LARGE"|"ENTERPRISE","estimatedValue":string,"revenueSignal":number,"intentStrength":number,"membershipUpsellLikely":boolean,"extractedDetails":{"location":string|null,"timeConstraint":string|null,"affectedPersons":string|null}}\nestimatedValue: dollar range e.g. "$150-$400". intentStrength: 1-10` },
-  { id:"route", label:"Routing Agent", icon:"⬢", color:"#8b5cf6", desc:"Routes to correct queue and CRM system",
-    system:`You are the Routing Agent node in an agentic home services intake pipeline. Respond with valid JSON only, no markdown:\n{"action":"BOOK NOW"|"CALL BACK"|"ROUTE TO SALES"|"FOLLOW UP","actionReason":string,"assignedQueue":string,"crmTarget":"ServiceTitan"|"Salesforce"|"i360"|"LeadPerfection","escalateToHuman":boolean,"escalationReason":string|null,"nextStep":string,"slaHours":number,"confidenceScore":number}\nassignedQueue examples: "Emergency Dispatch","Standard Booking","Inside Sales","Nurture Sequence"` }
+  { id:"classify", label:"Intent Classifier", icon:"⬡", color:"#6366f1", desc:"Identifies service category and issue type" },
+  { id:"assess", label:"Urgency Engine", icon:"◈", color:"#f97316", desc:"Scores urgency and detects safety signals" },
+  { id:"enrich", label:"Lead Enrichment", icon:"◎", color:"#10b981", desc:"Estimates job value and extracts context" },
+  { id:"route", label:"Routing Agent", icon:"⬢", color:"#8b5cf6", desc:"Routes to correct queue and CRM system" }
 ];
 
 const ACTION_META = {
@@ -248,20 +244,30 @@ function clearAll(){
   NODES.forEach(n=>document.getElementById('nb-'+n.id)?.classList.remove('done'));
 }
 
-async function callClaude(system, userContent){
+async function runStep(step, text, priorState){
   const res = await fetch('/api/classify',{
     method:'POST',
     headers:{'Content-Type':'application/json'},
-    body: JSON.stringify({
-     model:'claude-sonnet-5-5',
-      max_tokens:1000,
-      system,
-      messages:[{role:'user',content:userContent}]
-    })
+    body: JSON.stringify({ step, text, state: priorState })
   });
-  const data = await res.json();
-  const raw = data.content?.[0]?.text||'{}';
-  return JSON.parse(raw.replace(/```json|```/g,'').trim());
+  let data={};
+  try { data = await res.json(); } catch(_) {}
+  if(!res.ok || !data.result){
+    throw new Error(data.error || ('Request failed with status '+res.status));
+  }
+  return data.result;
+}
+
+// Human review: leads the pipeline isn't sure about wait for a person instead of being routed automatically.
+// Urgent leads never wait: if the routing agent escalates, the lead keeps its action and a person is alerted in parallel.
+const REVIEW_THRESHOLD = 70;
+function reviewDecision(results){
+  const reasons=[];
+  const c = results.classify?.confidence;
+  const r = results.route?.confidenceScore;
+  if(typeof c==='number' && c<REVIEW_THRESHOLD) reasons.push(`classifier confidence ${c}% is below ${REVIEW_THRESHOLD}%`);
+  if(typeof r==='number' && r<REVIEW_THRESHOLD) reasons.push(`routing confidence ${r}% is below ${REVIEW_THRESHOLD}%`);
+  return { needsReview: reasons.length>0, reasons, alertHuman: !!results.route?.escalateToHuman };
 }
 
 function buildNodesUI(){
@@ -331,7 +337,12 @@ function updateStateBox(){
 function buildLeadCard(results){
   const {classify,assess,enrich,route}=results;
   if(!route) return;
-  const am=ACTION_META[route.action]||ACTION_META['FOLLOW UP'];
+  const review=reviewDecision(results);
+  const am=review.needsReview
+    ? {color:"#eab308",bg:"rgba(234,179,8,0.08)",border:"rgba(234,179,8,0.35)",icon:"👤"}
+    : (ACTION_META[route.action]||ACTION_META['FOLLOW UP']);
+  const actionLabel=review.needsReview?'HUMAN REVIEW':route.action;
+  const queueLabel=review.needsReview?'Human Review':route.assignedQueue;
   const uc=URGENCY_COLOR[assess?.urgency]||'#94a3b8';
   document.getElementById('leadCard').style.cssText=`border:1px solid ${am.border};background:${am.bg}`;
   document.getElementById('leadCard').innerHTML=`
@@ -339,9 +350,9 @@ function buildLeadCard(results){
       <div class="action-icon" style="background:${am.color}22;border:1.5px solid ${am.color}55">${am.icon}</div>
       <div style="flex:1">
         <div style="display:flex;align-items:center;gap:8px;margin-bottom:4px">
-          <span class="action-name" style="color:${am.color}">${route.action}</span>
+          <span class="action-name" style="color:${am.color}">${actionLabel}</span>
           <span class="urgency-badge" style="background:${uc}22;color:${uc};border:1px solid ${uc}44">${assess?.urgency}</span>
-          ${route.escalateToHuman?'<span class="escalate-badge">ESCALATE</span>':''}
+          ${review.needsReview?'<span class="escalate-badge">NEEDS REVIEW</span>':''}${!review.needsReview&&review.alertHuman?'<span class="escalate-badge">ESCALATE</span>':''}
         </div>
         <div class="action-reason">${route.actionReason}</div>
       </div>
@@ -351,11 +362,12 @@ function buildLeadCard(results){
       </div>
     </div>
     <div class="lead-grid">
-      ${[['SERVICE',classify?.serviceCategory],['ISSUE',classify?.issueType],['TIMELINE',assess?.timeline],['JOB SIZE',enrich?.estimatedJobSize],['EST. VALUE',enrich?.estimatedValue],['INTENT',`${enrich?.intentStrength}/10`],['CRM TARGET',route?.crmTarget],['QUEUE',route?.assignedQueue],['SLA',`${route?.slaHours}h`]].map(([l,v])=>`<div class="grid-cell"><div class="cell-label">${l}</div><div class="cell-val">${v||'—'}</div></div>`).join('')}
+      ${[['SERVICE',classify?.serviceCategory],['ISSUE',classify?.issueType],['TIMELINE',assess?.timeline],['JOB SIZE',enrich?.estimatedJobSize],['EST. VALUE',enrich?.estimatedValue],['INTENT',`${enrich?.intentStrength}/10`],['CRM TARGET',route?.crmTarget],['QUEUE',queueLabel],['SLA',`${route?.slaHours}h`]].map(([l,v])=>`<div class="grid-cell"><div class="cell-label">${l}</div><div class="cell-val">${v||'—'}</div></div>`).join('')}
     </div>
     <div class="lead-next"><span class="next-label">Next Step</span><span class="next-val">${route.nextStep}</span></div>
     ${assess?.flags?.length?`<div class="lead-flags">${assess.flags.map(f=>`<span class="flag ${f.includes('safety')||f.includes('emergency')?'danger':'normal'}">${f}</span>`).join('')}</div>`:''}
-    ${route.escalateToHuman&&route.escalationReason?`<div class="escalation-bar"><span class="esc-label">Human Escalation</span><span class="esc-val">${route.escalationReason}</span></div>`:''}
+    ${review.needsReview?`<div class="escalation-bar"><span class="esc-label">Sent to human review</span><span class="esc-val">${review.reasons.join('; ')}. Suggested action if approved: ${route.action}.</span></div>`:''}
+    ${!review.needsReview&&review.alertHuman&&route.escalationReason?`<div class="escalation-bar"><span class="esc-label">Human alerted</span><span class="esc-val">${route.escalationReason}</span></div>`:''}
   `;
   document.getElementById('jsonOutput').textContent=JSON.stringify(results,null,2);
   document.getElementById('leadCardWrap').style.display='block';
@@ -379,19 +391,19 @@ async function runPipeline(){
   try {
     let t;
     setNodeRunning('classify','#6366f1');
-    t=Date.now(); state.classify=await callClaude(NODES[0].system,`Homeowner request: "${text}"`); latency.classify=Date.now()-t;
+    t=Date.now(); state.classify=await runStep('classify',text,state); latency.classify=Date.now()-t;
     setNodeDone('classify','#6366f1',state.classify,latency.classify);
 
     setNodeRunning('assess','#f97316');
-    t=Date.now(); state.assess=await callClaude(NODES[1].system,`Homeowner request: "${text}"\n\nClassification: ${JSON.stringify(state.classify)}`); latency.assess=Date.now()-t;
+    t=Date.now(); state.assess=await runStep('assess',text,state); latency.assess=Date.now()-t;
     setNodeDone('assess','#f97316',state.assess,latency.assess);
 
     setNodeRunning('enrich','#10b981');
-    t=Date.now(); state.enrich=await callClaude(NODES[2].system,`Homeowner request: "${text}"\n\nClassification: ${JSON.stringify(state.classify)}\n\nUrgency: ${JSON.stringify(state.assess)}`); latency.enrich=Date.now()-t;
+    t=Date.now(); state.enrich=await runStep('enrich',text,state); latency.enrich=Date.now()-t;
     setNodeDone('enrich','#10b981',state.enrich,latency.enrich);
 
     setNodeRunning('route','#8b5cf6');
-    t=Date.now(); state.route=await callClaude(NODES[3].system,`Homeowner request: "${text}"\n\nPipeline state:\n${JSON.stringify(state,null,2)}`); latency.route=Date.now()-t;
+    t=Date.now(); state.route=await runStep('route',text,state); latency.route=Date.now()-t;
     setNodeDone('route','#8b5cf6',state.route,latency.route);
 
     document.getElementById('totalTime').textContent='Total: '+((Date.now()-t0)/1000).toFixed(1)+'s';
