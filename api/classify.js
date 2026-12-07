@@ -126,9 +126,9 @@ export default async function handler(req, res) {
       body: JSON.stringify({
         model: MODEL,
         max_tokens: 1000,
-        system: def.system,
+        system: `${def.system}\n\nAlways respond by calling the ${tool.name} tool. Do not reply in plain text.`,
         tools: [tool],
-        tool_choice: { type: 'tool', name: tool.name },
+        tool_choice: { type: 'auto' },
         messages: [{ role: 'user', content: def.context(text.trim(), state) }],
       }),
     });
@@ -140,9 +140,17 @@ export default async function handler(req, res) {
     }
 
     const block = (data.content || []).find((b) => b.type === 'tool_use');
-    if (!block) return res.status(502).json({ error: 'Claude did not return structured output for this step' });
+    if (block) return res.status(200).json({ result: block.input, model: MODEL });
 
-    return res.status(200).json({ result: block.input, model: MODEL });
+    // Fallback: if the model answered in text, accept it only if it is valid JSON.
+    const textBlock = (data.content || []).find((b) => b.type === 'text');
+    if (textBlock) {
+      try {
+        const parsed = JSON.parse(textBlock.text.replace(/```json|```/g, '').trim());
+        return res.status(200).json({ result: parsed, model: MODEL });
+      } catch {}
+    }
+    return res.status(502).json({ error: 'Claude did not return structured output for this step' });
   } catch (err) {
     return res.status(500).json({ error: `Server error: ${err.message}` });
   }
