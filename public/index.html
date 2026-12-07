@@ -261,13 +261,18 @@ async function runStep(step, text, priorState){
 // Human review: leads the pipeline isn't sure about wait for a person instead of being routed automatically.
 // Urgent leads never wait: if the routing agent escalates, the lead keeps its action and a person is alerted in parallel.
 const REVIEW_THRESHOLD = 70;
+// Models sometimes return confidence as 0-1 instead of 0-100; normalize so 0.9 reads as 90.
+function pct(v){ return typeof v==='number' ? Math.round(v<=1 ? v*100 : v) : v; }
 function reviewDecision(results){
   const reasons=[];
-  const c = results.classify?.confidence;
-  const r = results.route?.confidenceScore;
+  const c = pct(results.classify?.confidence);
+  const r = pct(results.route?.confidenceScore);
+  const critical = results.assess?.urgency==='CRITICAL' || results.assess?.safetyRisk===true;
   if(typeof c==='number' && c<REVIEW_THRESHOLD) reasons.push(`classifier confidence ${c}% is below ${REVIEW_THRESHOLD}%`);
   if(typeof r==='number' && r<REVIEW_THRESHOLD) reasons.push(`routing confidence ${r}% is below ${REVIEW_THRESHOLD}%`);
-  return { needsReview: reasons.length>0, reasons, alertHuman: !!results.route?.escalateToHuman };
+  // Safety-critical leads never wait for review: they keep their action and a person is alerted in parallel.
+  const needsReview = reasons.length>0 && !critical;
+  return { needsReview, reasons, alertHuman: !!results.route?.escalateToHuman || (critical && reasons.length>0) };
 }
 
 function buildNodesUI(){
@@ -357,7 +362,7 @@ function buildLeadCard(results){
         <div class="action-reason">${route.actionReason}</div>
       </div>
       <div class="intent-score">
-        <div class="conf-val">${route.confidenceScore}<span style="font-size:11px;color:#475569">%</span></div>
+        <div class="conf-val">${pct(route.confidenceScore)}<span style="font-size:11px;color:#475569">%</span></div>
         <div class="intent-label">Confidence</div>
       </div>
     </div>
@@ -367,7 +372,7 @@ function buildLeadCard(results){
     <div class="lead-next"><span class="next-label">Next Step</span><span class="next-val">${route.nextStep}</span></div>
     ${assess?.flags?.length?`<div class="lead-flags">${assess.flags.map(f=>`<span class="flag ${f.includes('safety')||f.includes('emergency')?'danger':'normal'}">${f}</span>`).join('')}</div>`:''}
     ${review.needsReview?`<div class="escalation-bar"><span class="esc-label">Sent to human review</span><span class="esc-val">${review.reasons.join('; ')}. Suggested action if approved: ${route.action}.</span></div>`:''}
-    ${!review.needsReview&&review.alertHuman&&route.escalationReason?`<div class="escalation-bar"><span class="esc-label">Human alerted</span><span class="esc-val">${route.escalationReason}</span></div>`:''}
+    ${!review.needsReview&&review.alertHuman?`<div class="escalation-bar"><span class="esc-label">Human alerted</span><span class="esc-val">${route.escalationReason||review.reasons.join('; ')}</span></div>`:''}
   `;
   document.getElementById('jsonOutput').textContent=JSON.stringify(results,null,2);
   document.getElementById('leadCardWrap').style.display='block';
